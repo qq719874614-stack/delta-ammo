@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>三角洲子弹看盘（国服）</title>
+<style>
+:root{--bg:#0f1419;--card:#1a222c;--card2:#212c38;--text:#e8edf2;--muted:#93a1b0;--border:#2b3846;--up:#f6465d;--down:#2ebd85;--accent:#f0b90b;--warn:#ff9f43}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.5}
+.wrap{max-width:860px;margin:0 auto;padding:0 12px 40px}
+#clockbar{position:sticky;top:0;z-index:50;background:#0b0f14f2;backdrop-filter:blur(6px);border-bottom:1px solid var(--border);padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#clockbar .t{font-variant-numeric:tabular-nums;font-weight:700;font-size:16px}
+#clockbar .d{color:var(--muted);font-size:12px}
+h1{font-size:20px;margin:16px 0 4px}
+.sub{color:var(--muted);font-size:12px;margin-bottom:12px}
+h2{font-size:16px;margin:20px 0 8px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.muted{color:var(--muted);font-size:12px}
+.up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--muted)}
+button{background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}
+button:active{opacity:.7}
+input,select{background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:14px;min-width:0}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.toolbar input[type=search]{flex:1;min-width:130px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:7px 4px;text-align:right;border-bottom:1px solid var(--border);white-space:nowrap}
+th{color:var(--muted);font-size:12px;font-weight:500}
+td:first-child,th:first-child{text-align:left;white-space:normal}
+.tblwrap{overflow-x:auto}
+.name{font-weight:600}
+.badge{display:inline-block;font-size:11px;padding:0 6px;border-radius:6px;border:1px solid var(--border);color:var(--muted);margin-left:4px;vertical-align:1px}
+.badge.warn{color:var(--warn);border-color:var(--warn)}
+.badge.fix{color:var(--accent);border-color:var(--accent)}
+.star{cursor:pointer;font-size:17px;color:var(--muted);background:none;border:none;padding:2px 4px}
+.star.on{color:var(--accent)}
+.opp{border-left:3px solid var(--accent)}
+.score{font-size:20px;font-weight:800;color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.grid label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.grid input{width:100%}
+.result{font-variant-numeric:tabular-nums}
+.result div{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed var(--border)}
+.err{background:#3a2323;border:1px solid #7a3b3b;border-radius:12px;padding:14px;margin-bottom:10px}
+.err a{color:var(--accent)}
+a{color:#6cb2f5}
+footer{color:var(--muted);font-size:12px;margin-top:24px;line-height:1.7}
+.watchitem input{width:110px}
+.trigger{color:var(--accent);font-weight:700}
+@media(max-width:640px){body{font-size:13px}th,td{padding:6px 3px}}
+</style>
+</head>
+<body>
+<div id="clockbar">
+  <div><span class="t" id="bjTime">--:--:--</span> <span class="d" id="bjDate">北京时间</span></div>
+  <button id="refreshBtn" type="button">刷新</button>
+</div>
+<div class="wrap">
+  <h1>三角洲子弹看盘（国服）</h1>
+  <div class="sub" id="statusLine">正在加载子弹价格…</div>
+  <div id="errorBox"></div>
+
+  <h2>倒卖机会榜</h2>
+  <div class="muted" style="margin-bottom:8px">评分 = 7日/30日跌幅深度 + 今日企稳（今日跌幅收窄或转涨加分）。净利按回升到 7 日 / 30 日价格、扣 5% 交易行手续费、每组 30 发估算。仅为价格参考，非保证盈利。</div>
+  <div id="oppList"><div class="card muted">加载中…</div></div>
+
+  <h2>自选盯价</h2>
+  <div id="watchList"><div class="card muted">点子弹右侧的 ☆ 加入自选，可设目标买入价 / 卖出价，打开页面自动对比现价。</div></div>
+
+  <h2>全部子弹</h2>
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="搜索子弹，如 M855 / 7.62">
+    <select id="caliberSel"><option value="">全部口径</option></select>
+    <select id="sortSel">
+      <option value="todayDesc">今日涨幅 ↓</option>
+      <option value="todayAsc">今日跌幅 ↓</option>
+      <option value="d7Asc">7日跌幅 ↓</option>
+      <option value="d30Asc">30日跌幅 ↓</option>
+      <option value="priceDesc">价格高 → 低</option>
+      <option value="priceAsc">价格低 → 高</option>
+    </select>
+  </div>
+  <div class="card tblwrap" style="padding:4px 10px">
+    <table>
+      <thead><tr><th>子弹</th><th>每发价</th><th>30发组价</th><th>今日</th><th>3日</th><th>7日</th><th>30日</th><th></th></tr></thead>
+      <tbody id="ammoBody"><tr><td colspan="8" class="muted">加载中…</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>利润计算器</h2>
+  <div class="card">
+    <div class="grid">
+      <div><label>买入价（哈夫币/发）</label><input type="number" id="calcBuy" inputmode="numeric" placeholder="如 1000"></div>
+      <div><label>卖出价（哈夫币/发）</label><input type="number" id="calcSell" inputmode="numeric" placeholder="如 1200"></div>
+      <div><label>数量（发）</label><input type="number" id="calcQty" inputmode="numeric" value="30"></div>
+      <div><label>交易行手续费率 %</label><input type="number" id="calcFee" inputmode="decimal" value="5" step="0.1"></div>
+    </div>
+    <div class="result" id="calcResult" style="margin-top:10px"></div>
+  </div>
+
+  <footer>
+    数据来源：<a href="https://orzice.com/v/ammo" target="_blank" rel="noopener">Orzice 三角洲数据帝 · 子弹实时价格</a>（第三方数据，可能延迟或有误）。涨幅已用价格反算校验，不一致处按价格修正并标注「已校正」；异常值标注且不进机会榜。<br>
+    下单前以游戏内交易行价格为准。本页仅作价格参考，不保证倒卖盈利。
+  </footer>
+</div>
+
+<script>
+"use strict";
+var SOURCE = "https://orzice.com/v/ammo";
+var CACHE_KEY = "deltaAmmoCacheV1";
+var WATCH_KEY = "deltaAmmoWatchV1";
+var ammo = [];
+var fetchedAt = null;
+var routeLabel = "";
+
+function fmt(n){ if(n==null||isNaN(n)) return "—"; return Math.round(n).toLocaleString("zh-CN"); }
+function pct(n){ if(n==null||isNaN(n)) return "—"; return (n>0?"+":"") + n.toFixed(2) + "%"; }
+function cls(n){ return n>0?"up":(n<0?"down":"flat"); }
+function esc(s){ return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];}); }
+
+/* 北京时间时钟 */
+function tick(){
+  var now = new Date();
+  var t = new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(now);
+  var d = new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",month:"numeric",day:"numeric",weekday:"short"}).format(now);
+  document.getElementById("bjTime").textContent = t;
+  document.getElementById("bjDate").textContent = "北京时间 " + d;
+}
+setInterval(tick,1000); tick();
+
+/* 抓取：直连优先，跨域被拦时走公开 CORS 代理兜底 */
+function fetchPage(page){
+  var url = SOURCE + "?p=" + page;
+  var routes = [
+    {label:"直连", url:url},
+    {label:"代理", url:"https://api.allorigins.win/raw?url=" + encodeURIComponent(url)},
+    {label:"代理", url:"https://corsproxy.io/?url=" + encodeURIComponent(url)}
+  ];
+  var i = 0;
+  function attempt(){
+    if(i >= routes.length) return Promise.reject(new Error("all routes failed"));
+    var r = routes[i++];
+    return fetch(r.url).then(function(res){
+      if(!res.ok) throw new Error("HTTP " + res.status);
+      return res.text();
+    }).then(function(html){
+      if(html.indexOf("当前价格") < 0 && html.indexOf("交易行上架") < 0) throw new Error("unexpected content");
+      routeLabel = r.label;
+      return html;
+    }).catch(function(){ return attempt(); });
+  }
+  return attempt();
+}
+
+function numFrom(text){
+  if(!text) return null;
+  var m = String(text).replace(/,/g,"").match(/-?\d+(?:\.\d+)?/);
+  return m ? parseFloat(m[0]) : null;
+}
+
+function caliberOf(name){
+  var m = name.match(/^(\d+(?:\.\d+)?x\d+(?:\.\d+)?mm|\.\d+\s?(?:ACP|Magnum|BLK|AE)?|12\s?Gauge|\d+(?:\.\d+)?mm)/i);
+  if(m) return m[1].replace(/\s+/g," ");
+  return name.split(/\s+/)[0];
+}
+
+function parsePage(html){
+  var doc = new DOMParser().parseFromString(html,"text/html");
+  var rows = doc.querySelectorAll("table tr");
+  var out = [];
+  rows.forEach(function(tr){
+    var cells = tr.querySelectorAll("td");
+    if(cells.length < 10) return;
+    var nameRaw = cells[0].textContent.replace(/\s+/g," ").trim();
+    var name = nameRaw.replace(/推荐方式.*$/,"").trim();
+    if(!name) return;
+    var price = numFrom(cells[2].textContent);
+    var today = numFrom(cells[3].textContent);
+    var p3 = numFrom(cells[4].textContent), c3 = numFrom(cells[5].textContent);
+    var p7 = numFrom(cells[6].textContent), c7 = numFrom(cells[7].textContent);
+    var p30 = numFrom(cells[8].textContent), c30 = numFrom(cells[9].textContent);
+    var fixed = false;
+    function validate(p, c){
+      if(price>0 && p>0){
+        var real = (price/p - 1) * 100;
+        if(c==null || Math.abs(real - c) > 0.6){ fixed = true; return real; }
+      }
+      return c;
+    }
+    c3 = validate(p3,c3); c7 = validate(p7,c7); c30 = validate(p30,c30);
+    var anomaly = !(price>0) || [today,c3,c7,c30].some(function(v){return v!=null && Math.abs(v)>150;});
+    out.push({name:name, caliber:caliberOf(name), price:price, today:today,
+      p3:p3, c3:c3, p7:p7, c7:c7, p30:p30, c30:c30, fixed:fixed, anomaly:anomaly});
+  });
+  return out;
+}
+
+function loadAll(){
+  document.getElementById("statusLine").textContent = "正在加载子弹价格…";
+  var seen = {}, all = [], page = 1;
+  function next(){
+    if(page > 15) return Promise.resolve();
+    return fetchPage(page).then(function(html){
+      var items = parsePage(html);
+      var added = 0;
+      items.forEach(function(it){ if(!seen[it.name]){ seen[it.name]=1; all.push(it); added++; } });
+      page++;
+      if(items.length === 0 || added === 0) return;
+      return next();
+    }).catch(function(err){
+      if(page === 1) throw err;
+      /* 后续页 404/失败视为到尾 */
+    });
+  }
+  return next().then(function(){
+    if(all.length === 0) throw new Error("no data parsed");
+    ammo = all; fetchedAt = Date.now();
+    try{ localStorage.setItem(CACHE_KEY, JSON.stringify({at:fetchedAt, ammo:ammo})); }catch(e){}
+    renderAll(false);
+  }).catch(function(){
+    var cached = null;
+    try{ cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null"); }catch(e){}
+    if(cached && cached.ammo && cached.ammo.length){
+      ammo = cached.ammo; fetchedAt = cached.at;
+      renderAll(true);
+    }else{
+      document.getElementById("statusLine").textContent = "价格加载失败。";
+      document.getElementById("errorBox").innerHTML =
+        '<div class="err"><b>没取到数据。</b>浏览器跨域限制或数据源暂时不可用，本页不会编造价格。<br>' +
+        '可以点右上角「刷新」重试，或直接打开数据源：<a href="' + SOURCE + '" target="_blank" rel="noopener">Orzice 子弹实时价格</a>。</div>';
+      document.getElementById("oppList").innerHTML = '<div class="card muted">暂无数据</div>';
+      document.getElementById("ammoBody").innerHTML = '<tr><td colspan="8" class="muted">暂无数据</td></tr>';
+    }
+  });
+}
+
+function scoreOf(it){
+  var depth7 = Math.max(0, -(it.c7||0));
+  var depth30 = Math.max(0, -(it.c30||0));
+  var depth = Math.min(60, depth7*1.2 + depth30*0.6);
+  var today = it.today==null ? 0 : it.today;
+  var stable = today >= 0 ? 25 : Math.max(0, 25 + today*4);
+  var liquid = it.price >= 300 ? 15 : (it.price >= 100 ? 8 : 3);
+  return Math.round(depth + stable + liquid);
+}
+function netPer30(price, target){
+  if(!(price>0) || !(target>0)) return null;
+  var net = Math.round((target*0.95 - price) * 30);
+  var rate = (target*0.95/price - 1) * 100;
+  return {net:net, rate:rate};
+}
+
+function getWatch(){
+  try{ return JSON.parse(localStorage.getItem(WATCH_KEY) || "{}"); }catch(e){ return {}; }
+}
+function setWatch(w){ try{ localStorage.setItem(WATCH_KEY, JSON.stringify(w)); }catch(e){} }
+
+function renderAll(stale){
+  var when = new Date(fetchedAt);
+  var whenStr = new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}).format(when);
+  document.getElementById("statusLine").textContent =
+    "国服 · 共 " + ammo.length + " 种子弹 · 数据抓取于北京时间 " + whenStr + (routeLabel ? "（" + routeLabel + "）" : "") +
+    (stale ? " · 本次刷新失败，显示上次缓存（已过期）" : "") + " · 第三方数据可能延迟，下单以游戏内为准";
+  document.getElementById("errorBox").innerHTML = stale ?
+    '<div class="err">本次刷新没取到新数据（可能被跨域拦截），下方是上次缓存。点「刷新」重试，或打开<a href="' + SOURCE + '" target="_blank" rel="noopener">数据源</a>核对。</div>' : "";
+  renderCalibers(); renderOpp(); renderWatch(); renderTable(); calc();
+}
+
+function renderCalibers(){
+  var sel = document.getElementById("caliberSel");
+  var cur = sel.value;
+  var set = {};
+  ammo.forEach(function(it){ set[it.caliber]=1; });
+  sel.innerHTML = '<option value="">全部口径</option>' + Object.keys(set).sort().map(function(c){
+    return '<option value="' + esc(c) + '">' + esc(c) + "</option>";
+  }).join("");
+  sel.value = cur;
+}
+
+function renderOpp(){
+  var cands = ammo.filter(function(it){
+    return !it.anomaly && it.price>0 && ((it.c7!=null && it.c7<=-5) || (it.c30!=null && it.c30<=-10));
+  }).map(function(it){ it._score = scoreOf(it); return it; })
+    .sort(function(a,b){ return b._score - a._score; }).slice(0,8);
+  if(!cands.length){
+    document.getElementById("oppList").innerHTML = '<div class="card muted">当前没有跌幅达标（7日≤-5% 或 30日≤-10%）的候选，先观望。</div>';
+    return;
+  }
+  document.getElementById("oppList").innerHTML = cands.map(function(it,i){
+    var n7 = netPer30(it.price, it.p7), n30 = netPer30(it.price, it.p30);
+    function line(label, target, n){
+      if(!n) return "";
+      return "<div class='muted'>回升到" + label + "价 " + fmt(target) + "：每组净利 <b class='" + cls(n.net) + "'>" +
+        (n.net>0?"+":"") + fmt(n.net) + "</b> 哈夫币（净利率 " + pct(n.rate) + "，已扣5%手续费）</div>";
+    }
+    return '<div class="card opp"><div class="row"><div><b>#' + (i+1) + " " + esc(it.name) + "</b>" +
+      (it.fixed ? '<span class="badge fix">已校正</span>' : "") +
+      '<div class="muted">现价 ' + fmt(it.price) + "/发 · 今日 <span class='" + cls(it.today) + "'>" + pct(it.today) + "</span> · 7日 <span class='" + cls(it.c7) + "'>" + pct(it.c7) + "</span> · 30日 <span class='" + cls(it.c30) + "'>" + pct(it.c30) + "</span></div></div>" +
+      '<div style="text-align:right"><div class="score">' + it._score + '</div><div class="muted">评分</div></div></div>' +
+      line("7日", it.p7, n7) + line("30日", it.p30, n30) + "</div>";
+  }).join("");
+}
+
+function renderWatch(){
+  var w = getWatch();
+  var names = Object.keys(w);
+  var box = document.getElementById("watchList");
+  if(!names.length){
+    box.innerHTML = '<div class="card muted">点子弹右侧的 ☆ 加入自选，可设目标买入价 / 卖出价，打开页面自动对比现价。</div>';
+    return;
+  }
+  box.innerHTML = names.map(function(name){
+    var it = ammo.filter(function(a){return a.name===name;})[0];
+    var t = w[name] || {};
+    var note = "";
+    if(it && t.buy && it.price <= t.buy) note = '<span class="trigger">已到目标买入价</span>';
+    else if(it && t.sell && it.price >= t.sell) note = '<span class="trigger">已到目标卖出价</span>';
+    return '<div class="card watchitem"><div class="row"><b>' + esc(name) + "</b>" +
+      '<span>现价 ' + (it ? fmt(it.price) : "—") + " " + note + "</span></div>" +
+      '<div class="row" style="margin-top:8px"><label class="muted">目标买入 <input type="number" data-watch-buy="' + esc(name) + '" value="' + (t.buy||"") + '" placeholder="哈夫币/发"></label>' +
+      '<label class="muted">目标卖出 <input type="number" data-watch-sell="' + esc(name) + '" value="' + (t.sell||"") + '" placeholder="哈夫币/发"></label>' +
+      '<button type="button" data-watch-del="' + esc(name) + '">移除</button></div></div>';
+  }).join("");
+  box.querySelectorAll("[data-watch-buy],[data-watch-sell]").forEach(function(inp){
+    inp.addEventListener("change", function(){
+      var w2 = getWatch();
+      var name = inp.getAttribute("data-watch-buy") || inp.getAttribute("data-watch-sell");
+      w2[name] = w2[name] || {};
+      if(inp.hasAttribute("data-watch-buy")) w2[name].buy = parseFloat(inp.value) || null;
+      else w2[name].sell = parseFloat(inp.value) || null;
+      setWatch(w2); renderWatch();
+    });
+  });
+  box.querySelectorAll("[data-watch-del]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var w2 = getWatch(); delete w2[btn.getAttribute("data-watch-del")];
+      setWatch(w2); renderWatch(); renderTable();
+    });
+  });
+}
+
+function renderTable(){
+  var q = document.getElementById("search").value.trim().toLowerCase();
+  var cal = document.getElementById("caliberSel").value;
+  var sort = document.getElementById("sortSel").value;
+  var w = getWatch();
+  var list = ammo.filter(function(it){
+    if(cal && it.caliber !== cal) return false;
+    if(q && it.name.toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  });
+  var key = {todayDesc:["today",-1],todayAsc:["today",1],d7Asc:["c7",1],d30Asc:["c30",1],priceDesc:["price",-1],priceAsc:["price",1]}[sort];
+  list.sort(function(a,b){
+    var av = a[key[0]]==null ? -Infinity : a[key[0]];
+    var bv = b[key[0]]==null ? -Infinity : b[key[0]];
+    return (av-bv) * key[1];
+  });
+  document.getElementById("ammoBody").innerHTML = list.map(function(it){
+    return "<tr><td><span class='name'>" + esc(it.name) + "</span>" +
+      (it.fixed ? '<span class="badge fix">已校正</span>' : "") +
+      (it.anomaly ? '<span class="badge warn">数据异常</span>' : "") + "</td>" +
+      "<td>" + fmt(it.price) + "</td><td>" + fmt(it.price*30) + "</td>" +
+      "<td class='" + cls(it.today) + "'>" + pct(it.today) + "</td>" +
+      "<td class='" + cls(it.c3) + "'>" + pct(it.c3) + "</td>" +
+      "<td class='" + cls(it.c7) + "'>" + pct(it.c7) + "</td>" +
+      "<td class='" + cls(it.c30) + "'>" + pct(it.c30) + "</td>" +
+      "<td><button type='button' class='star" + (w[it.name] ? " on" : "") + "' data-star='" + esc(it.name) + "' aria-label='收藏'>" + (w[it.name] ? "★" : "☆") + "</button></td></tr>";
+  }).join("") || '<tr><td colspan="8" class="muted">没有符合条件的子弹</td></tr>';
+  document.querySelectorAll("[data-star]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var w2 = getWatch(), name = btn.getAttribute("data-star");
+      if(w2[name]) delete w2[name]; else w2[name] = {};
+      setWatch(w2); renderWatch(); renderTable();
+    });
+  });
+}
+
+function calc(){
+  var buy = parseFloat(document.getElementById("calcBuy").value);
+  var sell = parseFloat(document.getElementById("calcSell").value);
+  var qty = parseFloat(document.getElementById("calcQty").value);
+  var fee = parseFloat(document.getElementById("calcFee").value);
+  var box = document.getElementById("calcResult");
+  if(!(buy>0) || !(sell>0) || !(qty>0) || isNaN(fee)){
+    box.innerHTML = '<div class="muted" style="border:none">填入买入价和卖出价后自动计算。</div>';
+    return;
+  }
+  var cost = Math.round(buy*qty);
+  var gross = Math.round(sell*qty);
+  var feeAmt = Math.round(gross*fee/100);
+  var received = gross - feeAmt;
+  var profit = received - cost;
+  var rate = profit/cost*100;
+  var perRound = profit/qty;
+  var breakeven = Math.ceil(buy/(1-fee/100));
+  box.innerHTML =
+    "<div><span>总成本</span><b>" + fmt(cost) + " 哈夫币</b></div>" +
+    "<div><span>卖出到手（扣手续费 " + fmt(feeAmt) + "）</span><b>" + fmt(received) + " 哈夫币</b></div>" +
+    "<div><span>净利润</span><b class='" + cls(profit) + "'>" + (profit>0?"+":"") + fmt(profit) + " 哈夫币</b></div>" +
+    "<div><span>净利率</span><b class='" + cls(rate) + "'>" + pct(rate) + "</b></div>" +
+    "<div><span>每发净利</span><b class='" + cls(perRound) + "'>" + perRound.toFixed(1) + " 哈夫币</b></div>" +
+    "<div><span>保本卖出价</span><b>" + fmt(breakeven) + " 哈夫币/发</b></div>";
+}
+
+["calcBuy","calcSell","calcQty","calcFee"].forEach(function(id){
+  document.getElementById(id).addEventListener("input", calc);
+});
+document.getElementById("search").addEventListener("input", renderTable);
+document.getElementById("caliberSel").addEventListener("change", renderTable);
+document.getElementById("sortSel").addEventListener("change", renderTable);
+document.getElementById("refreshBtn").addEventListener("click", loadAll);
+calc();
+loadAll();
+</script>
+</body>
+</html>
