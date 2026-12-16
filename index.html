@@ -48,6 +48,14 @@ a{color:#6cb2f5}
 footer{color:var(--muted);font-size:12px;margin-top:24px;line-height:1.7}
 .watchitem input{width:110px}
 .trigger{color:var(--accent);font-weight:700}
+.spark{cursor:pointer;vertical-align:middle}
+.namecell{cursor:pointer}
+#chartModal{display:none;position:fixed;inset:0;z-index:100;background:#000a;align-items:flex-end;justify-content:center}
+#chartModal.open{display:flex}
+.sheet{background:var(--card);border:1px solid var(--border);border-radius:16px 16px 0 0;width:100%;max-width:860px;max-height:92vh;overflow:auto;padding:14px}
+.tabs{display:flex;gap:8px;margin:10px 0}
+.tabs button.on{background:var(--accent);color:#111;border-color:var(--accent);font-weight:700}
+#bigChart{width:100%;height:320px;display:block;touch-action:pan-y}
 @media(max-width:640px){body{font-size:13px}th,td{padding:6px 3px}}
 </style>
 </head>
@@ -83,8 +91,8 @@ footer{color:var(--muted);font-size:12px;margin-top:24px;line-height:1.7}
   </div>
   <div class="card tblwrap" style="padding:4px 10px">
     <table>
-      <thead><tr><th>子弹</th><th>每发价</th><th>30发组价</th><th>今日</th><th>3日</th><th>7日</th><th>30日</th><th></th></tr></thead>
-      <tbody id="ammoBody"><tr><td colspan="8" class="muted">加载中…</td></tr></tbody>
+      <thead><tr><th>子弹</th><th>走势</th><th>每发价</th><th>30发组价</th><th>今日</th><th>3日</th><th>7日</th><th>30日</th><th></th></tr></thead>
+      <tbody id="ammoBody"><tr><td colspan="9" class="muted">加载中…</td></tr></tbody>
     </table>
   </div>
 
@@ -99,9 +107,21 @@ footer{color:var(--muted);font-size:12px;margin-top:24px;line-height:1.7}
     <div class="result" id="calcResult" style="margin-top:10px"></div>
   </div>
 
+  <div id="chartModal"><div class="sheet">
+    <div class="row"><b id="chartTitle">K线</b><button type="button" id="chartClose">关闭</button></div>
+    <div class="muted" id="chartNote"></div>
+    <div class="tabs">
+      <button type="button" data-ctab="hour">小时K</button>
+      <button type="button" data-ctab="day">日K</button>
+      <button type="button" data-ctab="ref">参考走势</button>
+    </div>
+    <canvas id="bigChart"></canvas>
+    <div class="muted" id="chartInfo" style="margin-top:8px">点按图表看开高低收</div>
+  </div></div>
+
   <footer>
     数据来源：<a href="https://orzice.com/v/ammo" target="_blank" rel="noopener">Orzice 三角洲数据帝 · 子弹实时价格</a>（第三方数据，可能延迟或有误）。涨幅已用价格反算校验，不一致处按价格修正并标注「已校正」；异常值标注且不进机会榜。<br>
-    下单前以游戏内交易行价格为准。本页仅作价格参考，不保证倒卖盈利。
+    K线由本机每次抓取的价格快照积累聚合（存浏览器 localStorage），积累不足时显示参考走势，不编造历史。下单前以游戏内交易行价格为准。本页仅作价格参考，不保证倒卖盈利。
   </footer>
 </div>
 
@@ -110,6 +130,8 @@ footer{color:var(--muted);font-size:12px;margin-top:24px;line-height:1.7}
 var SOURCE = "https://orzice.com/v/ammo";
 var CACHE_KEY = "deltaAmmoCacheV1";
 var WATCH_KEY = "deltaAmmoWatchV1";
+var SNAP_KEY = "deltaAmmoSnapV1";
+var chartName = null, chartTab = "hour", chartBars = [];
 var ammo = [];
 var fetchedAt = null;
 var routeLabel = "";
@@ -217,6 +239,7 @@ function loadAll(){
     if(all.length === 0) throw new Error("no data parsed");
     ammo = all; fetchedAt = Date.now();
     try{ localStorage.setItem(CACHE_KEY, JSON.stringify({at:fetchedAt, ammo:ammo})); }catch(e){}
+    saveSnapshot();
     renderAll(false);
   }).catch(function(){
     var cached = null;
@@ -230,7 +253,7 @@ function loadAll(){
         '<div class="err"><b>没取到数据。</b>浏览器跨域限制或数据源暂时不可用，本页不会编造价格。<br>' +
         '可以点右上角「刷新」重试，或直接打开数据源：<a href="' + SOURCE + '" target="_blank" rel="noopener">Orzice 子弹实时价格</a>。</div>';
       document.getElementById("oppList").innerHTML = '<div class="card muted">暂无数据</div>';
-      document.getElementById("ammoBody").innerHTML = '<tr><td colspan="8" class="muted">暂无数据</td></tr>';
+      document.getElementById("ammoBody").innerHTML = '<tr><td colspan="9" class="muted">暂无数据</td></tr>';
     }
   });
 }
@@ -255,6 +278,198 @@ function getWatch(){
   try{ return JSON.parse(localStorage.getItem(WATCH_KEY) || "{}"); }catch(e){ return {}; }
 }
 function setWatch(w){ try{ localStorage.setItem(WATCH_KEY, JSON.stringify(w)); }catch(e){} }
+
+
+/* ===== 价格快照与K线（localStorage积累，不编造历史） ===== */
+function getSnaps(){
+  try{ var a = JSON.parse(localStorage.getItem(SNAP_KEY) || "[]"); return Array.isArray(a) ? a : []; }catch(e){ return []; }
+}
+function saveSnapshot(){
+  var prices = {};
+  ammo.forEach(function(it){ if(it.price>0) prices[it.name] = it.price; });
+  if(!Object.keys(prices).length) return;
+  var snaps = getSnaps();
+  var now = Date.now();
+  /* 5分钟内重复抓取只更新最后一条，避免刷爆存储 */
+  if(snaps.length && now - snaps[snaps.length-1].t < 5*60*1000) snaps[snaps.length-1] = {t:now, p:prices};
+  else snaps.push({t:now, p:prices});
+  if(snaps.length > 2000) snaps = snaps.slice(snaps.length - 2000);
+  try{ localStorage.setItem(SNAP_KEY, JSON.stringify(snaps)); }
+  catch(e){ /* 存储满时砍半重试 */
+    try{ localStorage.setItem(SNAP_KEY, JSON.stringify(snaps.slice(Math.floor(snaps.length/2)))); }catch(e2){}
+  }
+}
+function bjParts(t){
+  var parts = new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",hour12:false}).formatToParts(new Date(t));
+  var o = {}; parts.forEach(function(x){ o[x.type] = x.value; });
+  return o;
+}
+function bucketKey(t, kind){
+  var o = bjParts(t);
+  return kind === "day" ? o.year+"-"+o.month+"-"+o.day : o.year+"-"+o.month+"-"+o.day+" "+o.hour+":00";
+}
+function barsOf(name, kind){
+  var map = {}, order = [];
+  getSnaps().forEach(function(s){
+    var v = s.p ? s.p[name] : null;
+    if(!(v>0)) return;
+    var k = bucketKey(s.t, kind);
+    if(!map[k]){ map[k] = {label:k, o:v, h:v, l:v, c:v}; order.push(k); }
+    var b = map[k]; b.h = Math.max(b.h,v); b.l = Math.min(b.l,v); b.c = v;
+  });
+  return order.map(function(k){ return map[k]; });
+}
+function seriesOf(name){
+  return getSnaps().map(function(s){ return s.p ? s.p[name] : null; })
+    .filter(function(v){ return v>0; }).slice(-48);
+}
+function refPoints(it){
+  var pts = [];
+  if(it.p30>0) pts.push({label:"30日前", v:it.p30});
+  if(it.p7>0) pts.push({label:"7日前", v:it.p7});
+  if(it.p3>0) pts.push({label:"3日前", v:it.p3});
+  if(it.price>0) pts.push({label:"现在", v:it.price});
+  return pts;
+}
+function drawSpark(cv, vals){
+  if(!cv || vals.length < 2) return;
+  var dpr = window.devicePixelRatio || 1, W = 72, H = 26;
+  cv.width = W*dpr; cv.height = H*dpr; cv.style.width = W+"px"; cv.style.height = H+"px";
+  var ctx = cv.getContext("2d"); ctx.scale(dpr,dpr);
+  var min = Math.min.apply(null,vals), max = Math.max.apply(null,vals);
+  if(max === min){ max += 1; min -= 1; }
+  ctx.strokeStyle = vals[vals.length-1] >= vals[0] ? "#f6465d" : "#2ebd85";
+  ctx.lineWidth = 1.4; ctx.beginPath();
+  vals.forEach(function(v,i){
+    var x = 2 + (W-4) * i/(vals.length-1);
+    var y = 2 + (H-4) * (1 - (v-min)/(max-min));
+    i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+  });
+  ctx.stroke();
+}
+function maOf(bars, n, i){
+  if(i < n-1) return null;
+  var s = 0; for(var j=i-n+1;j<=i;j++) s += bars[j].c;
+  return s/n;
+}
+function openChart(name){
+  chartName = name;
+  var it = ammo.filter(function(a){return a.name===name;})[0];
+  /* 快照够2根小时K默认小时K，否则参考走势 */
+  chartTab = barsOf(name,"hour").length >= 2 ? "hour" : "ref";
+  document.getElementById("chartTitle").textContent = name + (it ? " · 现价 " + fmt(it.price) + " 哈夫币/发" : "");
+  document.getElementById("chartModal").classList.add("open");
+  drawChart();
+}
+function drawChart(){
+  document.querySelectorAll("[data-ctab]").forEach(function(b){
+    b.classList.toggle("on", b.getAttribute("data-ctab") === chartTab);
+  });
+  var it = ammo.filter(function(a){return a.name===chartName;})[0];
+  var note = document.getElementById("chartNote");
+  var info = document.getElementById("chartInfo");
+  var cv = document.getElementById("bigChart");
+  var dpr = window.devicePixelRatio || 1;
+  var W = cv.clientWidth || 340, H = 320;
+  cv.width = W*dpr; cv.height = H*dpr;
+  var ctx = cv.getContext("2d"); ctx.scale(dpr,dpr);
+  ctx.clearRect(0,0,W,H);
+  var padL = 6, padR = 56, padT = 14, padB = 22;
+  var plotW = W-padL-padR, plotH = H-padT-padB;
+
+  if(chartTab === "ref"){
+    chartBars = [];
+    var pts = it ? refPoints(it) : [];
+    note.textContent = "参考走势，非K线，快照积累中（每小时/每次刷新存一次价格，积累后自动生成小时K/日K）";
+    if(pts.length < 2){ info.textContent = "参考点不足"; return; }
+    var vals = pts.map(function(p){return p.v;});
+    var min = Math.min.apply(null,vals), max = Math.max.apply(null,vals);
+    if(max===min){ max+=1; min-=1; }
+    ctx.strokeStyle = vals[vals.length-1] >= vals[0] ? "#f6465d" : "#2ebd85";
+    ctx.lineWidth = 2; ctx.beginPath();
+    pts.forEach(function(p,i){
+      var x = padL + plotW * (pts.length===1?0.5:i/(pts.length-1));
+      var y = padT + plotH * (1-(p.v-min)/(max-min));
+      i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+    });
+    ctx.stroke();
+    ctx.font = "11px sans-serif";
+    pts.forEach(function(p,i){
+      var x = padL + plotW * i/(pts.length-1);
+      var y = padT + plotH * (1-(p.v-min)/(max-min));
+      ctx.fillStyle = "#f0b90b"; ctx.beginPath(); ctx.arc(x,y,3,0,7); ctx.fill();
+      ctx.fillStyle = "#e8edf2"; ctx.fillText(fmt(p.v), Math.min(x+4, W-52), y-4);
+      ctx.fillStyle = "#93a1b0"; ctx.fillText(p.label, Math.max(padL, x-14), H-6);
+    });
+    info.textContent = pts.map(function(p){ return p.label+" "+fmt(p.v); }).join(" → ");
+    return;
+  }
+
+  var bars = barsOf(chartName, chartTab).slice(-120);
+  chartBars = bars;
+  var snapCount = getSnaps().length;
+  note.textContent = (chartTab==="hour" ? "小时K" : "日K") + " · 由本机价格快照聚合（已积累 " + snapCount + " 次抓取），红涨绿跌，MA5/MA10";
+  if(bars.length < 2){
+    info.textContent = "快照不足，暂无" + (chartTab==="hour"?"小时K":"日K") + "。多打开/刷新几次积累后自动生成；可先看参考走势。";
+    return;
+  }
+  var hi = -Infinity, lo = Infinity;
+  bars.forEach(function(b){ hi=Math.max(hi,b.h); lo=Math.min(lo,b.l); });
+  if(hi===lo){ hi+=1; lo-=1; }
+  var pad = (hi-lo)*0.08; hi+=pad; lo-=pad;
+  function Y(v){ return padT + plotH * (1-(v-lo)/(hi-lo)); }
+  var step = plotW / bars.length;
+  var bw = Math.max(2, Math.min(14, step*0.65));
+  /* 网格与价格轴 */
+  ctx.font = "11px sans-serif";
+  for(var g=0; g<=4; g++){
+    var v = lo + (hi-lo)*g/4, y = Y(v);
+    ctx.strokeStyle = "#2b3846"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(padL+plotW,y); ctx.stroke();
+    ctx.fillStyle = "#93a1b0"; ctx.fillText(fmt(v), padL+plotW+4, y+4);
+  }
+  bars.forEach(function(b,i){
+    var x = padL + step*(i+0.5);
+    var col = b.c >= b.o ? "#f6465d" : "#2ebd85";
+    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, Y(b.h)); ctx.lineTo(x, Y(b.l)); ctx.stroke();
+    var y1 = Y(Math.max(b.o,b.c)), y2 = Y(Math.min(b.o,b.c));
+    ctx.fillRect(x-bw/2, y1, bw, Math.max(1.5, y2-y1));
+  });
+  [[5,"#f0b90b"],[10,"#6cb2f5"]].forEach(function(cfg){
+    ctx.strokeStyle = cfg[1]; ctx.lineWidth = 1.2; ctx.beginPath();
+    var started = false;
+    bars.forEach(function(b,i){
+      var m = maOf(bars, cfg[0], i);
+      if(m==null) return;
+      var x = padL + step*(i+0.5), y = Y(m);
+      started ? ctx.lineTo(x,y) : ctx.moveTo(x,y); started = true;
+    });
+    ctx.stroke();
+  });
+  ctx.fillStyle = "#93a1b0";
+  ctx.fillText(bars[0].label, padL, H-6);
+  var lastLabel = bars[bars.length-1].label;
+  ctx.fillText(lastLabel, Math.max(padL, padL+plotW-ctx.measureText(lastLabel).width), H-6);
+  var last = bars[bars.length-1];
+  info.textContent = last.label + " 开 " + fmt(last.o) + " 高 " + fmt(last.h) + " 低 " + fmt(last.l) + " 收 " + fmt(last.c) + "（点按图表看其他K线）";
+  cv._geom = {padL:padL, step:step};
+}
+function chartTap(ev){
+  if(chartTab === "ref" || !chartBars.length) return;
+  var cv = document.getElementById("bigChart");
+  if(!cv._geom) return;
+  var rect = cv.getBoundingClientRect();
+  var clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+  var x = clientX - rect.left;
+  var i = Math.floor((x - cv._geom.padL) / cv._geom.step);
+  i = Math.max(0, Math.min(chartBars.length-1, i));
+  var b = chartBars[i];
+  var chg = b.o>0 ? (b.c/b.o-1)*100 : 0;
+  document.getElementById("chartInfo").innerHTML =
+    esc(b.label) + " 开 " + fmt(b.o) + " 高 " + fmt(b.h) + " 低 " + fmt(b.l) + " 收 " + fmt(b.c) +
+    " <span class='" + cls(chg) + "'>" + pct(chg) + "</span>";
+}
 
 function renderAll(stale){
   var when = new Date(fetchedAt);
@@ -357,16 +572,30 @@ function renderTable(){
     return (av-bv) * key[1];
   });
   document.getElementById("ammoBody").innerHTML = list.map(function(it){
-    return "<tr><td><span class='name'>" + esc(it.name) + "</span>" +
+    return "<tr><td class='namecell' data-chart='" + esc(it.name) + "'><span class='name'>" + esc(it.name) + "</span>" +
       (it.fixed ? '<span class="badge fix">已校正</span>' : "") +
       (it.anomaly ? '<span class="badge warn">数据异常</span>' : "") + "</td>" +
+      "<td><canvas class='spark' data-spark='" + esc(it.name) + "'></canvas></td>" +
       "<td>" + fmt(it.price) + "</td><td>" + fmt(it.price*30) + "</td>" +
       "<td class='" + cls(it.today) + "'>" + pct(it.today) + "</td>" +
       "<td class='" + cls(it.c3) + "'>" + pct(it.c3) + "</td>" +
       "<td class='" + cls(it.c7) + "'>" + pct(it.c7) + "</td>" +
       "<td class='" + cls(it.c30) + "'>" + pct(it.c30) + "</td>" +
       "<td><button type='button' class='star" + (w[it.name] ? " on" : "") + "' data-star='" + esc(it.name) + "' aria-label='收藏'>" + (w[it.name] ? "★" : "☆") + "</button></td></tr>";
-  }).join("") || '<tr><td colspan="8" class="muted">没有符合条件的子弹</td></tr>';
+  }).join("") || '<tr><td colspan="9" class="muted">没有符合条件的子弹</td></tr>';
+  document.querySelectorAll("[data-spark]").forEach(function(cv){
+    var nm = cv.getAttribute("data-spark");
+    var vals = seriesOf(nm);
+    if(vals.length < 2){
+      var it2 = ammo.filter(function(a){return a.name===nm;})[0];
+      vals = it2 ? refPoints(it2).map(function(p){return p.v;}) : [];
+    }
+    drawSpark(cv, vals);
+    cv.addEventListener("click", function(){ openChart(nm); });
+  });
+  document.querySelectorAll("[data-chart]").forEach(function(td){
+    td.addEventListener("click", function(){ openChart(td.getAttribute("data-chart")); });
+  });
   document.querySelectorAll("[data-star]").forEach(function(btn){
     btn.addEventListener("click", function(){
       var w2 = getWatch(), name = btn.getAttribute("data-star");
@@ -410,6 +639,17 @@ document.getElementById("search").addEventListener("input", renderTable);
 document.getElementById("caliberSel").addEventListener("change", renderTable);
 document.getElementById("sortSel").addEventListener("change", renderTable);
 document.getElementById("refreshBtn").addEventListener("click", loadAll);
+document.getElementById("chartClose").addEventListener("click", function(){
+  document.getElementById("chartModal").classList.remove("open");
+});
+document.getElementById("chartModal").addEventListener("click", function(ev){
+  if(ev.target === this) this.classList.remove("open");
+});
+document.querySelectorAll("[data-ctab]").forEach(function(b){
+  b.addEventListener("click", function(){ chartTab = b.getAttribute("data-ctab"); drawChart(); });
+});
+document.getElementById("bigChart").addEventListener("click", chartTap);
+document.getElementById("bigChart").addEventListener("touchstart", chartTap, {passive:true});
 calc();
 loadAll();
 </script>
