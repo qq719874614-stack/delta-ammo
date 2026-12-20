@@ -120,7 +120,7 @@ footer{color:var(--muted);font-size:12px;margin-top:24px;line-height:1.7}
   </div></div>
 
   <footer>
-    数据来源：<a href="https://orzice.com/v/ammo" target="_blank" rel="noopener">Orzice 三角洲数据帝 · 子弹实时价格</a>（第三方数据，可能延迟或有误）。涨幅已用价格反算校验，不一致处按价格修正并标注「已校正」；异常值标注且不进机会榜。<br>
+    数据来源：<a href="https://orzice.com/v/ammo" target="_blank" rel="noopener">Orzice 三角洲数据帝 · 子弹实时价格</a>（第三方数据）。本页优先读取仓库定时任务约每 30 分钟抓取保存的数据文件，价格最多约延迟 30 分钟，页面顶部标注数据抓取时间；定时数据不可用时才尝试浏览器直连/代理抓取。涨幅已用价格反算校验，不一致处按价格修正并标注「已校正」；异常值标注且不进机会榜。<br>
     K线由本机每次抓取的价格快照积累聚合（存浏览器 localStorage），积累不足时显示参考走势，不编造历史。下单前以游戏内交易行价格为准。本页仅作价格参考，不保证倒卖盈利。
   </footer>
 </div>
@@ -151,7 +151,16 @@ function tick(){
 }
 setInterval(tick,1000); tick();
 
-/* 抓取：直连优先，跨域被拦时走公开 CORS 代理兜底 */
+/* 带超时的 fetch，避免某条通道挂住导致页面永远加载中 */
+function fetchWithTimeout(url, ms){
+  var ctrl = ("AbortController" in window) ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, ms || 8000) : null;
+  return fetch(url, ctrl ? {signal:ctrl.signal, cache:"no-store"} : {cache:"no-store"})
+    .then(function(res){ if(timer) clearTimeout(timer); return res; })
+    .catch(function(err){ if(timer) clearTimeout(timer); throw err; });
+}
+
+/* 兜底抓取：直连优先，跨域被拦时走公开 CORS 代理，每条通道 8 秒超时 */
 function fetchPage(page){
   var url = SOURCE + "?p=" + page;
   var routes = [
@@ -163,7 +172,7 @@ function fetchPage(page){
   function attempt(){
     if(i >= routes.length) return Promise.reject(new Error("all routes failed"));
     var r = routes[i++];
-    return fetch(r.url).then(function(res){
+    return fetchWithTimeout(r.url, 8000).then(function(res){
       if(!res.ok) throw new Error("HTTP " + res.status);
       return res.text();
     }).then(function(html){
@@ -173,6 +182,20 @@ function fetchPage(page){
     }).catch(function(){ return attempt(); });
   }
   return attempt();
+}
+
+/* 首选：同源 data.json，由仓库定时任务约每 30 分钟抓取 Orzice 保存 */
+function loadScheduled(){
+  return fetchWithTimeout("data.json?t=" + Date.now(), 8000).then(function(res){
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  }).then(function(data){
+    if(!data || !Array.isArray(data.ammo) || !data.ammo.length) throw new Error("bad data.json");
+    var valid = data.ammo.filter(function(it){ return it && it.name && it.price > 0; });
+    if(!valid.length) throw new Error("bad data.json items");
+    var at = Date.parse(data.fetchedAt);
+    return {ammo:data.ammo, fetchedAt:isNaN(at) ? Date.now() : at};
+  });
 }
 
 function numFrom(text){
@@ -218,8 +241,7 @@ function parsePage(html){
   return out;
 }
 
-function loadAll(){
-  document.getElementById("statusLine").textContent = "正在加载子弹价格…";
+function loadLive(){
   var seen = {}, all = [], page = 1;
   function next(){
     if(page > 15) return Promise.resolve();
@@ -237,10 +259,26 @@ function loadAll(){
   }
   return next().then(function(){
     if(all.length === 0) throw new Error("no data parsed");
-    ammo = all; fetchedAt = Date.now();
-    try{ localStorage.setItem(CACHE_KEY, JSON.stringify({at:fetchedAt, ammo:ammo})); }catch(e){}
-    saveSnapshot();
-    renderAll(false);
+    return {ammo:all, fetchedAt:Date.now()};
+  });
+}
+
+function applyData(data){
+  ammo = data.ammo; fetchedAt = data.fetchedAt;
+  try{ localStorage.setItem(CACHE_KEY, JSON.stringify({at:fetchedAt, ammo:ammo})); }catch(e){}
+  saveSnapshot(fetchedAt);
+  renderAll(false);
+}
+
+function loadAll(){
+  document.getElementById("statusLine").textContent = "正在加载子弹价格…";
+  routeLabel = "";
+  return loadScheduled().then(function(data){
+    routeLabel = "定时数据";
+    applyData(data);
+  }).catch(function(){
+    /* 定时数据缺失/无效时兜底浏览器直连/代理抓取 */
+    return loadLive().then(applyData);
   }).catch(function(){
     var cached = null;
     try{ cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null"); }catch(e){}
@@ -250,7 +288,7 @@ function loadAll(){
     }else{
       document.getElementById("statusLine").textContent = "价格加载失败。";
       document.getElementById("errorBox").innerHTML =
-        '<div class="err"><b>没取到数据。</b>浏览器跨域限制或数据源暂时不可用，本页不会编造价格。<br>' +
+        '<div class="err"><b>没取到数据。</b>定时数据文件与浏览器直连/代理抓取均失败，本页不会编造价格。<br>' +
         '可以点右上角「刷新」重试，或直接打开数据源：<a href="' + SOURCE + '" target="_blank" rel="noopener">Orzice 子弹实时价格</a>。</div>';
       document.getElementById("oppList").innerHTML = '<div class="card muted">暂无数据</div>';
       document.getElementById("ammoBody").innerHTML = '<tr><td colspan="9" class="muted">暂无数据</td></tr>';
@@ -284,12 +322,14 @@ function setWatch(w){ try{ localStorage.setItem(WATCH_KEY, JSON.stringify(w)); }
 function getSnaps(){
   try{ var a = JSON.parse(localStorage.getItem(SNAP_KEY) || "[]"); return Array.isArray(a) ? a : []; }catch(e){ return []; }
 }
-function saveSnapshot(){
+function saveSnapshot(at){
   var prices = {};
   ammo.forEach(function(it){ if(it.price>0) prices[it.name] = it.price; });
   if(!Object.keys(prices).length) return;
   var snaps = getSnaps();
-  var now = Date.now();
+  var now = at || Date.now();
+  /* 定时数据重复打开时不重复记快照，避免用旧价刷出假K线 */
+  if(snaps.length && now < snaps[snaps.length-1].t) return;
   /* 5分钟内重复抓取只更新最后一条，避免刷爆存储 */
   if(snaps.length && now - snaps[snaps.length-1].t < 5*60*1000) snaps[snaps.length-1] = {t:now, p:prices};
   else snaps.push({t:now, p:prices});
@@ -476,9 +516,10 @@ function renderAll(stale){
   var whenStr = new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}).format(when);
   document.getElementById("statusLine").textContent =
     "国服 · 共 " + ammo.length + " 种子弹 · 数据抓取于北京时间 " + whenStr + (routeLabel ? "（" + routeLabel + "）" : "") +
+    (routeLabel === "定时数据" && !stale ? " · 定时更新，价格最多约延迟30分钟" : "") +
     (stale ? " · 本次刷新失败，显示上次缓存（已过期）" : "") + " · 第三方数据可能延迟，下单以游戏内为准";
   document.getElementById("errorBox").innerHTML = stale ?
-    '<div class="err">本次刷新没取到新数据（可能被跨域拦截），下方是上次缓存。点「刷新」重试，或打开<a href="' + SOURCE + '" target="_blank" rel="noopener">数据源</a>核对。</div>' : "";
+    '<div class="err">本次刷新没取到新数据，下方是上次缓存。点「刷新」重试，或打开<a href="' + SOURCE + '" target="_blank" rel="noopener">数据源</a>核对。</div>' : "";
   renderCalibers(); renderOpp(); renderWatch(); renderTable(); calc();
 }
 
